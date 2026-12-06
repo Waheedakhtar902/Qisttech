@@ -457,6 +457,7 @@ All detailed documentation is in `/docs`:
 | `docs/requirements.md` | Functional and non-functional requirements |
 | `docs/risks.md` | Risk register with mitigations |
 | `docs/techstack.md` | Full tech stack decisions and setup |
+| `docs/setup.md` | Setting up the project on a new computer (Neon CLI, env files, first run) |
 
 ---
 
