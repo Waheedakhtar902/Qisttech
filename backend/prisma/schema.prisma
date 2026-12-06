@@ -1,0 +1,398 @@
+// Source of truth for the data model. Keep in sync with docs/database.md
+// and shared/src/enums.ts.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  runtime             = "nodejs"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Enums ──────────────────────────────────────────────
+
+enum Role {
+  admin
+  partner
+  customer_general
+  customer_student
+}
+
+enum VerificationStatus {
+  pending
+  approved
+  rejected
+}
+
+enum PartnerStatus {
+  active
+  suspended
+  terminated
+}
+
+enum ProductCategory {
+  laptop
+  phone
+  tablet
+  accessory
+  other
+}
+
+enum ProductCondition {
+  new
+  grade_a
+  grade_b
+  grade_c
+}
+
+enum Availability {
+  in_stock
+  out_of_stock
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+}
+
+enum CustomerType {
+  student
+  general
+}
+
+enum OrderStatus {
+  pending
+  confirmed
+  preparing
+  ready_for_pickup
+  in_transit
+  delivered
+  completed
+  cancelled
+}
+
+enum InstallmentStatus {
+  pending
+  paid
+  late
+  defaulted
+}
+
+enum PaymentMethod {
+  bank_transfer
+}
+
+enum PaymentStatus {
+  pending
+  confirmed
+  rejected
+}
+
+enum TrackingActor {
+  admin
+  partner
+  system
+}
+
+enum NotificationType {
+  verification_approved
+  verification_rejected
+  order_placed
+  order_confirmed
+  order_cancelled
+  order_status_changed
+  order_delivered
+  payment_reminder
+  payment_received
+  payment_rejected
+  payment_late
+  late_fee_applied
+  legal_notice
+  product_approved
+  product_rejected
+  product_edited_by_admin
+  admin_escalation
+}
+
+enum NotificationChannel {
+  email
+  sms
+  in_app
+}
+
+enum BlacklistReason {
+  payment_default
+  fraud
+  manual
+}
+
+// ─── Models ─────────────────────────────────────────────
+
+model User {
+  id                      String             @id @default(uuid())
+  fullName                String             @map("full_name")
+  email                   String             @unique
+  phone                   String             @unique
+  phoneVerified           Boolean            @default(false) @map("phone_verified")
+  passwordHash            String             @map("password_hash")
+  role                    Role
+  cnicNumber              String?            @unique @map("cnic_number")
+  cnicFrontUrl            String?            @map("cnic_front_url")
+  cnicBackUrl             String?            @map("cnic_back_url")
+  selfieUrl               String?            @map("selfie_url")
+  verificationStatus      VerificationStatus @default(pending) @map("verification_status")
+  rejectionReason         String?            @map("rejection_reason")
+  verificationSubmittedAt DateTime?          @map("verification_submitted_at")
+  verifiedBy              String?            @map("verified_by")
+  verifiedAt              DateTime?          @map("verified_at")
+  createdAt               DateTime           @default(now()) @map("created_at")
+  updatedAt               DateTime           @updatedAt @map("updated_at")
+
+  student          Student?
+  partner          Partner?
+  guarantor        Guarantor?
+  blacklist        Blacklist?     @relation("BlacklistedUser")
+  blacklistedUsers Blacklist[]    @relation("BlacklistedByAdmin")
+  orders           Order[]
+  notifications    Notification[]
+  productEdits     ProductEdit[]
+
+  @@index([verificationStatus])
+  @@index([role])
+  @@map("users")
+}
+
+model Student {
+  id              String   @id @default(uuid())
+  userId          String   @unique @map("user_id")
+  universityName  String   @map("university_name")
+  universityEmail String   @unique @map("university_email")
+  universityIdUrl String?  @map("university_id_url")
+  program         String?
+  semester        String?
+  emailVerified   Boolean  @default(false) @map("email_verified")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("students")
+}
+
+model Partner {
+  id            String        @id @default(uuid())
+  userId        String        @unique @map("user_id")
+  businessName  String        @map("business_name")
+  contactPerson String        @map("contact_person")
+  address       String?
+  status        PartnerStatus @default(active)
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  user     User      @relation(fields: [userId], references: [id])
+  products Product[]
+  orders   Order[]
+
+  @@map("partners")
+}
+
+model Product {
+  id              String           @id @default(uuid())
+  partnerId       String           @map("partner_id")
+  name            String
+  category        ProductCategory
+  brand           String?
+  model           String?
+  condition       ProductCondition
+  description     String?
+  price           Int
+  specs           Json?
+  colorOptions    String[]         @default([]) @map("color_options")
+  storageOptions  String[]         @default([]) @map("storage_options")
+  ramOptions      String[]         @default([]) @map("ram_options")
+  images          String[]
+  availability    Availability     @default(in_stock)
+  approvalStatus  ApprovalStatus   @default(pending) @map("approval_status")
+  rejectionReason String?          @map("rejection_reason")
+  approvedBy      String?          @map("approved_by")
+  approvedAt      DateTime?        @map("approved_at")
+  deletedAt       DateTime?        @map("deleted_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  partner Partner       @relation(fields: [partnerId], references: [id])
+  orders  Order[]
+  edits   ProductEdit[]
+
+  @@index([partnerId])
+  @@index([approvalStatus, availability])
+  @@map("products")
+}
+
+model ProductEdit {
+  id        String   @id @default(uuid())
+  productId String   @map("product_id")
+  editedBy  String   @map("edited_by")
+  changes   Json
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  product Product @relation(fields: [productId], references: [id])
+  admin   User    @relation(fields: [editedBy], references: [id])
+
+  @@index([productId])
+  @@map("product_edits")
+}
+
+model Order {
+  id                   String       @id @default(uuid())
+  customerId           String       @map("customer_id")
+  productId            String       @map("product_id")
+  partnerId            String       @map("partner_id")
+  customerType         CustomerType @map("customer_type")
+  selectedColor        String?      @map("selected_color")
+  selectedStorage      String?      @map("selected_storage")
+  selectedRam          String?      @map("selected_ram")
+  productPriceAtOrder  Int          @map("product_price_at_order")
+  markupPercentage     Decimal      @map("markup_percentage") @db.Decimal(5, 2)
+  markupAmount         Int          @map("markup_amount")
+  serviceFee           Int          @default(1500) @map("service_fee")
+  totalAmount          Int          @map("total_amount")
+  installmentPlan      Int          @map("installment_plan")
+  monthlyAmount        Int          @map("monthly_amount")
+  deliveryAddress      String       @map("delivery_address")
+  deliveryNotes        String?      @map("delivery_notes")
+  status               OrderStatus  @default(pending)
+  firstInstallmentPaid Boolean      @default(false) @map("first_installment_paid")
+  expiresAt            DateTime     @map("expires_at")
+  cancelledReason      String?      @map("cancelled_reason")
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
+
+  customer     User          @relation(fields: [customerId], references: [id])
+  product      Product       @relation(fields: [productId], references: [id])
+  partner      Partner       @relation(fields: [partnerId], references: [id])
+  installments Installment[]
+  payments     Payment[]
+  tracking     Tracking[]
+
+  @@index([customerId])
+  @@index([partnerId])
+  @@index([status])
+  @@index([status, expiresAt])
+  @@map("orders")
+}
+
+model Installment {
+  id                   String            @id @default(uuid())
+  orderId              String            @map("order_id")
+  installmentNumber    Int               @map("installment_number")
+  amount               Int
+  dueDate              DateTime          @map("due_date") @db.Date
+  status               InstallmentStatus @default(pending)
+  lateFee              Int               @default(0) @map("late_fee")
+  lateStage            Int               @default(0) @map("late_stage")
+  guarantorContactedAt DateTime?         @map("guarantor_contacted_at")
+  legalNoticeFlaggedAt DateTime?         @map("legal_notice_flagged_at")
+  paidAt               DateTime?         @map("paid_at")
+  reminderSentAt       DateTime?         @map("reminder_sent_at")
+  createdAt            DateTime          @default(now()) @map("created_at")
+  updatedAt            DateTime          @updatedAt @map("updated_at")
+
+  order    Order     @relation(fields: [orderId], references: [id])
+  payments Payment[]
+
+  @@unique([orderId, installmentNumber])
+  @@index([dueDate])
+  @@index([status])
+  @@map("installments")
+}
+
+model Payment {
+  id                  String        @id @default(uuid())
+  orderId             String        @map("order_id")
+  installmentId       String        @map("installment_id")
+  amount              Int
+  method              PaymentMethod @default(bank_transfer)
+  status              PaymentStatus @default(pending)
+  bankReceiptUrl      String?       @map("bank_receipt_url")
+  bankReferenceNumber String?       @map("bank_reference_number")
+  rejectionReason     String?       @map("rejection_reason")
+  reviewedBy          String?       @map("reviewed_by")
+  reviewedAt          DateTime?     @map("reviewed_at")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  order       Order       @relation(fields: [orderId], references: [id])
+  installment Installment @relation(fields: [installmentId], references: [id])
+
+  @@index([status])
+  @@index([installmentId])
+  @@map("payments")
+}
+
+model Tracking {
+  id            String        @id @default(uuid())
+  orderId       String        @map("order_id")
+  status        OrderStatus
+  notes         String?
+  updatedById   String?       @map("updated_by_id")
+  updatedByRole TrackingActor @map("updated_by_role")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@map("tracking")
+}
+
+model Guarantor {
+  id           String   @id @default(uuid())
+  userId       String   @unique @map("user_id")
+  fullName     String   @map("full_name")
+  cnicNumber   String   @map("cnic_number")
+  phone        String
+  relationship String
+  verified     Boolean  @default(false)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("guarantors")
+}
+
+model Notification {
+  id        String              @id @default(uuid())
+  userId    String              @map("user_id")
+  type      NotificationType
+  title     String
+  message   String
+  channel   NotificationChannel
+  sent      Boolean             @default(false)
+  sentAt    DateTime?           @map("sent_at")
+  readAt    DateTime?           @map("read_at")
+  createdAt DateTime            @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+model Blacklist {
+  id            String          @id @default(uuid())
+  userId        String          @unique @map("user_id")
+  reason        BlacklistReason
+  notes         String?
+  blacklistedBy String?         @map("blacklisted_by")
+  createdAt     DateTime        @default(now()) @map("created_at")
+
+  user  User  @relation("BlacklistedUser", fields: [userId], references: [id])
+  admin User? @relation("BlacklistedByAdmin", fields: [blacklistedBy], references: [id])
+
+  @@map("blacklist")
+}

@@ -1,0 +1,13 @@
+packages:
+  - web
+  - portal
+  - backend
+  - shared
+
+# pnpm blocks dependency install scripts unless listed here.
+allowBuilds:
+  "@prisma/engines": true
+  prisma: true
+  esbuild: true
+  sharp: false
+  unrs-resolver: false

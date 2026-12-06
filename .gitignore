@@ -1,0 +1,39 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# builds
+dist/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# prisma generated client
+backend/src/generated/
+
+# env files (keep the .example ones)
+.env
+.env.local
+.env.*.local
+!.env.example
+!.env.local.example
+
+# logs / os / editor
+*.log
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# test coverage
+coverage/
+.neon
+
+# local private uploads (development stand-in for Cloudinary)
+backend/.uploads/
+backend/.local-db/
+
+# private test credentials (local only)
+docs/test-accounts.xlsx
