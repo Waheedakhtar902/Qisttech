@@ -35,5 +35,3 @@ coverage/
 backend/.uploads/
 backend/.local-db/
 
-# private test credentials (local only)
-docs/test-accounts.xlsx
