@@ -19,6 +19,7 @@ const tabs: { value: Tab; label: string; params: Record<string, string> }[] = [
   { value: "ready_for_pickup", label: "Ready for pickup", params: { status: "ready_for_pickup" } },
   { value: "in_transit", label: "On the way", params: { status: "in_transit" } },
   { value: "delivered", label: "Delivered", params: { status: "delivered" } },
+  { value: "completed", label: "Completed", params: { status: "completed" } },
   { value: "cancelled", label: "Cancelled", params: { status: "cancelled" } },
 ];
 

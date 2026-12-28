@@ -18,6 +18,9 @@ export const ORDER_FLOW = ["pending", "confirmed", "preparing", "ready_for_picku
 /** Statuses that count as an "active" order (one at a time per customer at launch). */
 export const ACTIVE_ORDER_STATUSES = ["pending", "confirmed", "preparing", "ready_for_pickup", "in_transit", "delivered"] as const;
 
+/** Statuses in which monthly installments can be paid. */
+export const PAYABLE_ORDER_STATUSES = ["confirmed", "preparing", "ready_for_pickup", "in_transit", "delivered"] as const satisfies readonly OrderStatus[];
+
 /** Body of POST /v1/customer/orders. Price and markup are never sent — the API computes them. */
 export const checkoutSchema = z.object({
   productId: z.uuid(),
@@ -31,7 +34,10 @@ export const checkoutSchema = z.object({
 });
 export type CheckoutInput = z.input<typeof checkoutSchema>;
 
-/** Body of POST /v1/customer/orders/:id/pay — the customer says they've transferred the first installment. */
+/**
+ * Fields of POST /v1/customer/orders/:id/pay (first installment, receipt optional) and
+ * POST /v1/customer/orders/:id/installments/:number/pay (monthly, receipt required in `file`).
+ */
 export const paymentDoneSchema = z.object({
   reference: z.string().trim().max(100).optional().transform((v) => v || undefined),
 });
@@ -48,6 +54,16 @@ export const rejectPaymentSchema = z.object({
 export const adminOrderQuerySchema = z.object({
   status: z.enum(["pending", "confirmed", "preparing", "ready_for_pickup", "in_transit", "delivered", "completed", "cancelled"]).optional(),
   paymentReview: z.enum(["true"]).optional(),
+});
+
+/** Tabs of the admin installments page. An installment with a receipt waiting is in `review`, never `overdue`. */
+export const ADMIN_INSTALLMENT_VIEWS = ["overdue", "upcoming", "review", "received", "all"] as const;
+export type AdminInstallmentView = (typeof ADMIN_INSTALLMENT_VIEWS)[number];
+
+export const adminInstallmentQuerySchema = z.object({
+  view: z.enum(ADMIN_INSTALLMENT_VIEWS).default("overdue"),
+  /** Customer name, phone or order reference. */
+  q: z.string().trim().max(100).optional(),
 });
 
 // ─── Response types ─────────────────────────────────────────────────────────
@@ -75,6 +91,8 @@ export interface OrderPayment {
   amount: number;
   status: PaymentStatus;
   reference: string | null;
+  /** The receipt itself is private: admins open it with GET /v1/admin/payments/:id/receipt. */
+  hasReceipt: boolean;
   rejectionReason: string | null;
   createdAt: string;
   reviewedAt: string | null;
@@ -147,13 +165,67 @@ export interface AdminOrderListItem {
   createdAt: string;
 }
 
+/** GET /v1/admin/payments/:id/receipt — short-lived signed link. */
+export interface PaymentReceipt {
+  url: string;
+}
+
+/** True while a payment for this installment is waiting for an admin to check it. */
+export function isInstallmentInReview(order: Pick<CustomerOrder, "payments">, number: number): boolean {
+  return order.payments.some((p) => p.installmentNumber === number && p.status === "pending");
+}
+
+/**
+ * The installment the customer should pay next: the earliest one that is neither paid nor being
+ * checked. Null when there is nothing to pay. Installments are paid in order.
+ */
+export function nextInstallmentToPay(order: Pick<CustomerOrder, "status" | "installments" | "payments">): OrderInstallment | null {
+  if (!(PAYABLE_ORDER_STATUSES as readonly OrderStatus[]).includes(order.status)) return null;
+  return order.installments.find((i) => i.status !== "paid" && !isInstallmentInReview(order, i.number)) ?? null;
+}
+
 export const orderReference = (id: string) => `QT-${id.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+
+export interface AdminInstallment {
+  id: string;
+  orderId: string;
+  reference: string;
+  number: number;
+  installmentPlan: number;
+  productName: string;
+  customer: { fullName: string; phone: string };
+  /** Only for overdue installments. */
+  guarantor: { fullName: string; phone: string } | null;
+  amount: number;
+  lateFee: number;
+  dueDate: string;
+  /** Days past the due date (Pakistan's calendar); 0 when paid, not due yet, or being checked. */
+  daysLate: number;
+  status: InstallmentStatus;
+  inReview: boolean;
+  paidAt: string | null;
+  guarantorContactedAt: string | null;
+  legalNoticeFlaggedAt: string | null;
+}
+
+interface CountAndAmount {
+  count: number;
+  amount: number;
+}
+
+/** GET /v1/admin/installments. `count` is every match; `installments` stops at 500. Totals ignore the tab and search. */
+export interface AdminInstallments {
+  installments: AdminInstallment[];
+  count: number;
+  totals: { overdue: CountAndAmount; upcoming: CountAndAmount; review: CountAndAmount; received: CountAndAmount; defaulted: number };
+}
 
 /** GET /v1/admin/summary — counts for the admin sidebar badges and dashboard. */
 export interface AdminSummary {
   verificationsPending: number;
   productsPending: number;
   paymentsToReview: number;
+  installmentsOverdue: number;
   ordersNew: number;
   ordersReadyForPickup: number;
   ordersInTransit: number;

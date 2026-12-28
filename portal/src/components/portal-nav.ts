@@ -59,7 +59,7 @@ const ADMIN: NavSection[] = [
   {
     label: "Finance",
     items: [
-      { href: "/admin/installments", label: "Installments", icon: CalendarClock, soon: true },
+      { href: "/admin/installments", label: "Installments", icon: CalendarClock, badge: (c) => c.installmentsOverdue },
       { href: "/admin/analytics", label: "Analytics", icon: BarChart3, soon: true },
       { href: "/admin/reports", label: "Reports (CSV)", icon: FileSpreadsheet, soon: true },
     ],
@@ -90,6 +90,7 @@ export const SEGMENT_LABELS: Record<string, string> = {
   partner: "Partner",
   dashboard: "Dashboard",
   orders: "Orders",
+  installments: "Installments",
   verification: "Verification",
   products: "Products",
   new: "New product",

@@ -12,6 +12,7 @@
     "prisma": "prisma",
     "postinstall": "prisma generate",
     "user:create": "tsx --env-file-if-exists=.env --env-file-if-exists=../.env.local src/scripts/create-user.ts",
+    "job:late-payments": "tsx --env-file-if-exists=.env --env-file-if-exists=../.env.local src/scripts/late-payments.ts",
     "db:local": "tsx src/scripts/local-db.ts"
   },
   "dependencies": {

@@ -277,7 +277,7 @@ method                  ENUM            NOT NULL DEFAULT 'bank_transfer'
 status                  ENUM            DEFAULT 'pending'
                         ('pending', 'confirmed', 'rejected')
 
-bank_receipt_url        TEXT            NOT NULL   -- private Cloudinary public_id
+bank_receipt_url        TEXT                       -- private storage key; required by the API for installments 2..n, optional for the first
 bank_reference_number   VARCHAR(100)
 rejection_reason        TEXT
 reviewed_by             UUID            → users.id (admin)
@@ -705,7 +705,7 @@ model Payment {
   amount              Int
   method              PaymentMethod @default(bank_transfer)
   status              PaymentStatus @default(pending)
-  bankReceiptUrl      String        @map("bank_receipt_url")
+  bankReceiptUrl      String?       @map("bank_receipt_url")
   bankReferenceNumber String?       @map("bank_reference_number")
   rejectionReason     String?       @map("rejection_reason")
   reviewedBy          String?       @map("reviewed_by")

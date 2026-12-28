@@ -53,7 +53,7 @@ export function SiteHeader() {
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-4">
         <Logo />
 
-        <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
+        <nav aria-label="Main" className="hidden items-center gap-1 lg:flex">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="font-medium">
@@ -85,6 +85,9 @@ export function SiteHeader() {
               <Button variant="ghost" className="hidden sm:inline-flex" asChild>
                 <Link href="/orders">My orders</Link>
               </Button>
+              <Button variant="ghost" className="hidden sm:inline-flex" asChild>
+                <Link href="/payments">Payments</Link>
+              </Button>
               <Button variant="outline" className="hidden sm:inline-flex" asChild>
                 <Link href="/account">My account</Link>
               </Button>
@@ -105,7 +108,7 @@ export function SiteHeader() {
 
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="md:hidden" aria-label="Open menu">
+              <Button variant="ghost" size="icon" className="lg:hidden" aria-label="Open menu">
                 <Menu />
               </Button>
             </SheetTrigger>
@@ -132,6 +135,9 @@ export function SiteHeader() {
                   <>
                     <MobileLink href="/orders" onClick={() => setOpen(false)}>
                       My orders
+                    </MobileLink>
+                    <MobileLink href="/payments" onClick={() => setOpen(false)}>
+                      Payments
                     </MobileLink>
                     <MobileLink href="/account" onClick={() => setOpen(false)}>
                       My account

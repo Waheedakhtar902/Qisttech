@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { CONDITION_LABELS, ORDER_STATUS_LABELS, formatRupees, rejectPaymentSchema, type AdminOrder, type OrderStatus } from "@qisttech/shared";
 import { OrderStatusBadge, OrderTimeline } from "@/components/orders/order-status";
+import { ReceiptButton } from "@/components/orders/receipt-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -73,7 +74,7 @@ export function AdminOrderView() {
     }
   }
 
-  const pendingPayment = order.payments.find((p) => p.status === "pending");
+  const pendingPayments = order.payments.filter((p) => p.status === "pending");
 
   return (
     <div className="flex flex-col gap-6">
@@ -115,19 +116,21 @@ export function AdminOrderView() {
         </div>
       </div>
 
-      {pendingPayment && (
-        <Alert className="border-warning/30 bg-warning-muted">
-          <AlertTitle className="text-warning">Check this payment</AlertTitle>
+      {pendingPayments.map((payment) => (
+        <Alert key={payment.id} className="border-warning/30 bg-warning-muted">
+          <AlertTitle className="text-warning">Check the payment for installment {payment.installmentNumber}</AlertTitle>
           <AlertDescription className="flex flex-col gap-3">
             <span>
-              The customer marked installment {pendingPayment.installmentNumber} ({formatRupees(pendingPayment.amount)}) as paid on{" "}
-              {dateFmt(pendingPayment.createdAt)}
-              {pendingPayment.reference ? `, transaction ID ${pendingPayment.reference}` : ", with no transaction ID"}. Look for the
+              The customer marked installment {payment.installmentNumber} ({formatRupees(payment.amount)}) as paid on{" "}
+              {dateFmt(payment.createdAt)}
+              {payment.reference ? `, transaction ID ${payment.reference}` : ", with no transaction ID"}
+              {payment.hasReceipt ? "" : " and no receipt"}. Look for the
               transfer (reference {order.reference}) in the bank account.
             </span>
             <span className="flex flex-wrap gap-2">
-              <Button size="sm" onClick={() => void act("confirm-pay", api.put(`/admin/payments/${pendingPayment.id}/confirm`), "Payment confirmed")} disabled={busy !== null}>
-                {busy === "confirm-pay" ? <Spinner /> : <CheckCircle2 />}
+              {payment.hasReceipt && <ReceiptButton paymentId={payment.id} installmentNumber={payment.installmentNumber} />}
+              <Button size="sm" onClick={() => void act(`confirm-${payment.id}`, api.put(`/admin/payments/${payment.id}/confirm`), "Payment confirmed")} disabled={busy !== null}>
+                {busy === `confirm-${payment.id}` ? <Spinner /> : <CheckCircle2 />}
                 Payment received
               </Button>
               <ReasonDialog
@@ -138,19 +141,19 @@ export function AdminOrderView() {
                 }
                 title="Payment not received?"
                 description={
-                  pendingPayment.installmentNumber === 1
+                  payment.installmentNumber === 1
                     ? "This cancels the order (it was confirmed on the customer's word) and tells them why."
-                    : "The installment goes back to unpaid and the customer is told why."
+                    : "The installment stays unpaid. The customer is told why and can upload a new receipt."
                 }
                 label="What's wrong"
                 confirm="Mark not received"
                 validate={(r) => rejectPaymentSchema.safeParse({ reason: r }).error?.issues[0]?.message}
-                onConfirm={(reason) => act("reject-pay", api.put(`/admin/payments/${pendingPayment.id}/reject`, { reason }), "Payment marked not received")}
+                onConfirm={(reason) => act("reject-pay", api.put(`/admin/payments/${payment.id}/reject`, { reason }), "Payment marked not received")}
               />
             </span>
           </AlertDescription>
         </Alert>
-      )}
+      ))}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
         <div className="flex flex-col gap-6">
@@ -226,6 +229,11 @@ export function AdminOrderView() {
                           {pay ? (
                             <span className={cn(pay.status === "confirmed" && "text-success", pay.status === "pending" && "text-warning", pay.status === "rejected" && "text-destructive")}>
                               {pay.status === "pending" ? "To check" : pay.status === "confirmed" ? "Received" : "Not received"}
+                              {pay.hasReceipt && pay.status !== "pending" && (
+                                <span className="ml-2">
+                                  <ReceiptButton paymentId={pay.id} installmentNumber={i.number} />
+                                </span>
+                              )}
                             </span>
                           ) : (
                             <span className="text-muted-foreground">—</span>

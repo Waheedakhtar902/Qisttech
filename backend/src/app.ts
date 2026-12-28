@@ -10,6 +10,7 @@ import { summaryRouter } from "./modules/admin/summary.routes.js";
 import { verificationRouter } from "./modules/admin/verification.routes.js";
 import { authRouter } from "./modules/auth/auth.routes.js";
 import { contactRouter } from "./modules/contact/contact.routes.js";
+import { adminInstallmentsRouter } from "./modules/orders/admin-installments.routes.js";
 import { adminOrdersRouter, adminPaymentsRouter } from "./modules/orders/admin-orders.routes.js";
 import { customerOrdersRouter } from "./modules/orders/customer-orders.routes.js";
 import { adminProductsRouter } from "./modules/products/admin-products.routes.js";
@@ -44,6 +45,7 @@ export function createApp(): Express {
   admin.use("/products", adminProductsRouter);
   admin.use("/orders", adminOrdersRouter);
   admin.use("/payments", adminPaymentsRouter);
+  admin.use("/installments", adminInstallmentsRouter);
   v1.use("/admin", admin);
 
   const partner = express.Router();

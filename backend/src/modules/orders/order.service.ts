@@ -8,6 +8,7 @@ import {
 } from "@qisttech/shared";
 import type { OrderStatus, Prisma, TrackingActor } from "../../generated/prisma/client.js";
 import { getPrisma } from "../../lib/prisma.js";
+import { notify } from "../../lib/notify.js";
 import { getPublicStorage } from "../../lib/public-storage.js";
 
 export const orderInclude = {
@@ -75,6 +76,7 @@ export function toCustomerOrder(o: LoadedOrder): CustomerOrder {
       amount: p.amount,
       status: p.status,
       reference: p.bankReferenceNumber,
+      hasReceipt: p.bankReceiptUrl !== null,
       rejectionReason: p.rejectionReason,
       createdAt: p.createdAt.toISOString(),
       reviewedAt: p.reviewedAt?.toISOString() ?? null,
@@ -136,6 +138,34 @@ export function addMonths(from: Date, months: number): Date {
   d.setUTCMonth(d.getUTCMonth() + months);
   if (d.getUTCDate() < day) d.setUTCDate(0); // 31 Jan + 1 month → 28/29 Feb, not 3 Mar
   return d;
+}
+
+/**
+ * Completes a delivered order once every installment is paid and no payment is left to check.
+ * Call after a payment is confirmed and after delivery (a customer may pay everything early).
+ */
+export async function completeIfFullyPaid(orderId: string): Promise<boolean> {
+  const prisma = getPrisma();
+  const { count } = await prisma.order.updateMany({
+    where: {
+      id: orderId,
+      status: "delivered",
+      installments: { every: { status: "paid" } },
+      payments: { none: { status: "pending" } },
+    },
+    data: { status: "completed" },
+  });
+  if (count === 0) return false;
+  await trackingRow(orderId, "completed", "system", null, "All installments paid");
+  const order = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: orderInclude });
+  await notify({
+    userId: order.customerId,
+    type: "order_status_changed",
+    title: `Order ${orderReference(orderId)} is fully paid`,
+    message: `You've paid every installment for your ${order.product.name}. Thank you! You can now place a new order.`,
+    channels: ["email", "sms", "in_app"],
+  });
+  return true;
 }
 
 /** Cancels pending orders whose 48h payment window has passed (BR-17). Returns how many. */

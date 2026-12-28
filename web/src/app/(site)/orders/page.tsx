@@ -34,7 +34,14 @@ export default function OrdersPage() {
 
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-10">
-      <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">My orders</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">My orders</h1>
+        {verified && (
+          <Button variant="ghost" size="sm" asChild>
+            <Link href="/payments">Payment history</Link>
+          </Button>
+        )}
+      </div>
 
       {status === "authenticated" && !verified && (
         <Alert>

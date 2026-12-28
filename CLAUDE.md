@@ -7,7 +7,7 @@ QistTech is a **Buy Now Pay Later (BNPL) platform** for quality-checked technolo
 **Launch City:** Lahore, Pakistan
 **Product Range:** Rs. 50,000 – Rs. 100,000
 **Launch Audience:** Students first; general public behind a feature flag (`GENERAL_SIGNUP_ENABLED`)
-**Status:** In development (semester project → real product). Phases 0–3 done (scaffold, auth & verification, products & catalog, orders/checkout MVP). Next is Phase 4 (monthly installments, reminders, late fees).
+**Status:** In development (semester project → real product). Phases 0–3 done (scaffold, auth & verification, products & catalog, orders/checkout MVP). Phase 4 is in progress: monthly payments with receipt upload and the reminder/late-fee job and the customer payment history page and the admin installments page (payment tracking) are done; blacklist management is next.
 
 ---
 
@@ -185,6 +185,10 @@ Students need everything general customers need (FR-15, including the selfie) pl
 - **MVP rule (deviates from BR-02):** "Payment done" confirms the order immediately and marks installment 1 paid; the payment row stays `pending` until an admin checks the bank and clicks Payment received / Not received (`/admin/payments/:id/confirm|reject`). Rejecting the first payment cancels the order. Revisit when a payment gateway or receipt-first flow is added.
 - Installments 2..n are re-dated monthly from the confirmation day. Customers can cancel only while `pending`; unpaid orders auto-cancel after 48h (`expirePendingOrders`, run every 10 min from `server.ts`).
 - Status moves: partner `confirmed → preparing → ready_for_pickup`; admin `→ in_transit → delivered` (or cancel). Every change is a `tracking` row and notifies the customer. Partners never see pending orders or customer personal data.
+- **Monthly payments** (installments 2..n): `POST /customer/orders/:id/installments/:number/pay` with a receipt photo (required). Paid in order (`nextInstallmentToPay()` in shared), one payment under review per installment, paying ahead allowed. Unlike the first installment, it becomes `paid` only when an admin confirms; a rejection leaves its status (`pending`/`late`) alone so the customer can upload again.
+- The payment amount is `amount + lateFee` when the receipt is sent. The late-fee job skips installments with a payment under review.
+- Receipts are private (`receipts/<orderId>` folder). Order responses only say `hasReceipt`; admins get a signed link from `GET /admin/payments/:id/receipt`.
+- `completeIfFullyPaid()` moves `delivered → completed` once every installment is paid and no payment is left to check.
 - Order reference shown to people: `orderReference(id)` → `QT-XXXXXX`.
 
 ## Two Customer Types
@@ -258,6 +262,11 @@ pending → confirmed → preparing → ready_for_pickup → in_transit → deli
 | +15 | Additional Rs. 1,000 late fee; legal-notice flag |
 | +30 | Installment → `defaulted`; customer added to blacklist |
 
+- Job: `backend/src/modules/orders/late-payments.job.ts`, started by `server.ts` **only when `NODE_ENV=production`** (dev machines may point at the live database). Hourly, but acts only 9am–8pm Pakistan time.
+- Idempotent: each step is claimed first (`reminder_sent_at`, `late_stage`), then messages are sent. After downtime (or a late rejection) an installment jumps straight to the stage its age calls for, with one message.
+- "Today" and due dates use Pakistan's calendar: `pakistanDate()` in `backend/src/lib/pakistan-time.ts`.
+- By hand: `pnpm --filter backend job:late-payments` previews (add `-- --date YYYY-MM-DD` to simulate a day); `-- --apply` really runs it (refused outside production unless the database is local).
+
 ---
 
 ## Key Business Rules
@@ -325,7 +334,8 @@ GET    /v1/catalog/products/:id/plans    (customer session; 3- and 6-month quote
 GET    /v1/customer/orders
 POST   /v1/customer/orders               { productId, plan, selectedColor?, selectedStorage?, selectedRam?, address, area, deliveryNotes? }
 GET    /v1/customer/orders/:id           (includes installments, payments, tracking)
-POST   /v1/customer/orders/:id/pay       { reference? } — "Payment done" (MVP rule above)
+POST   /v1/customer/orders/:id/pay       { reference? }, or multipart with a receipt in `file` — "Payment done" (MVP rule above)
+POST   /v1/customer/orders/:id/installments/:number/pay   multipart `file` (receipt) + reference?
 POST   /v1/customer/orders/:id/cancel    (pending only)
 
 GET    /v1/partner/stats
@@ -353,6 +363,8 @@ PUT    /v1/admin/products/:id            (audited edit, partner notified)
 GET    /v1/admin/orders                  ?status=&paymentReview=true
 GET    /v1/admin/orders/:id
 PUT    /v1/admin/orders/:id/status       { status: in_transit|delivered|cancelled|…, notes? }
+GET    /v1/admin/installments            ?view=overdue|upcoming|review|received|all&q= (totals + up to 500 rows)
+GET    /v1/admin/payments/:id/receipt    (15-min signed link)
 PUT    /v1/admin/payments/:id/confirm
 PUT    /v1/admin/payments/:id/reject     { reason }
 POST   /v1/admin/blacklist
@@ -480,5 +492,5 @@ All detailed documentation is in `/docs`:
 15. **Images**: `images.unoptimized` is on in both apps (Cloudinary resizes product photos itself). Private images (CNIC, selfie, IDs) use a plain `<img>` from short-lived signed URLs.
 16. **Money on screen**: use `formatRupees()` from `@qisttech/shared`.
 17. **Company details** (legal name, address, support email, WhatsApp, hours, terms date) live in `web/src/lib/site.ts` as `[placeholders]` until launch. The Terms page (`web/src/app/terms/page.tsx`) reads fees and limits from `@qisttech/shared`, so it stays in step with the rules; it still needs a lawyer's review before launch (RISK-09).
-18. **Website pages**: `/` (marketing home), `/products` (catalog), `/products/[id]`, `/about`, `/contact`, `/terms`, `/login`, `/signup` (+ `/student`, `/general`), `/account`. Pages live in route groups: `web/src/app/(site)/` gets the header and footer (`(site)/layout.tsx`); `web/src/app/(auth)/` (login, signup) is full-screen with neither, using `AuthShell` (`web/src/components/auth/auth-shell.tsx`), which has its own logo and "Back to home" link. New pages go in `(site)` unless they're part of sign-in/sign-up.
+18. **Website pages**: `/` (marketing home), `/products` (catalog), `/products/[id]`, `/about`, `/contact`, `/terms`, `/login`, `/signup` (+ `/student`, `/general`), `/account`, `/orders`, `/orders/[id]`, `/payments` (history + next payment, built from `GET /customer/orders`), `/checkout/[productId]`. Pages live in route groups: `web/src/app/(site)/` gets the header and footer (`(site)/layout.tsx`); `web/src/app/(auth)/` (login, signup) is full-screen with neither, using `AuthShell` (`web/src/components/auth/auth-shell.tsx`), which has its own logo and "Back to home" link. New pages go in `(site)` unless they're part of sign-in/sign-up.
 19. **Portal layout**: `portal/src/components/portal-shell.tsx` (shadcn `sidebar`: collapsible, drawer on phones; top bar with breadcrumb and account menu; centered content). Menu items, icons, sections, badge counts and "Soon" entries are defined once in `portal/src/components/portal-nav.ts`. Admin badge counts come from `GET /v1/admin/summary`; partner counts from `GET /v1/partner/stats`. When a "Soon" page is built, remove its `soon: true`. Add new path segments to `SEGMENT_LABELS` for the breadcrumb.

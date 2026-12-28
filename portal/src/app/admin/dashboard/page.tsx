@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, BadgeCheck, CircleDollarSign, Package, ShoppingBag, Store, Truck, Users, Wallet, type LucideIcon } from "lucide-react";
+import { ArrowRight, BadgeCheck, CalendarClock, CircleDollarSign, Package, ShoppingBag, Store, Truck, Users, Wallet, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatRupees, type AdminSummary } from "@qisttech/shared";
@@ -34,6 +34,7 @@ export default function AdminDashboard() {
 
   const todo: { label: string; count: number | undefined; href: string; icon: LucideIcon; action: string }[] = [
     { label: "Payments to check", count: s?.paymentsToReview, href: "/admin/orders?view=payments", icon: Wallet, action: "Check the bank, then confirm" },
+    { label: "Overdue installments", count: s?.installmentsOverdue, href: "/admin/installments", icon: CalendarClock, action: "See who to call" },
     { label: "New orders", count: s?.ordersNew, href: "/admin/orders?view=confirmed", icon: ShoppingBag, action: "Partner is preparing these" },
     { label: "Ready for pickup", count: s?.ordersReadyForPickup, href: "/admin/orders?view=ready_for_pickup", icon: Store, action: "Send the rider" },
     { label: "Customers to verify", count: s?.verificationsPending, href: "/admin/verification", icon: BadgeCheck, action: "Target: within 24 hours" },

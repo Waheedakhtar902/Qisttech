@@ -1,4 +1,4 @@
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler, Response } from "express";
 import { fileTypeFromBuffer } from "file-type";
 import multer from "multer";
 import { DOCUMENT_MIME_TYPES, MAX_DOCUMENT_BYTES } from "@qisttech/shared";
@@ -38,5 +38,13 @@ function handle(memory: multer.Multer, maxBytes: number, ...[req, res, next]: Pa
   });
 }
 
-/** Identity documents (CNIC, selfie, student ID). */
+/** Private images: identity documents (CNIC, selfie, student ID) and bank receipts. */
 export const singleImageUpload: RequestHandler = imageUpload(MAX_DOCUMENT_BYTES);
+
+/** Reads the image inside an async handler, once cheap checks have passed. Rejects with a 400 on a bad file. */
+export async function receiveImage(req: Request, res: Response): Promise<Express.Multer.File> {
+  await new Promise<void>((resolve, reject) => {
+    singleImageUpload(req, res, (err?: unknown) => (err ? reject(err) : resolve()));
+  });
+  return req.file!;
+}

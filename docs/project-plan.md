@@ -123,7 +123,7 @@
 - [x] Customer: Select product variant + installment plan
 - [x] Installment calculator (3 or 6 months, markup by customer type)
 - [x] Order creation API (price locked at creation; installment schedule generated; blacklist check)
-- [~] First installment payment — bank transfer with transaction ID (receipt photo upload still to do)
+- [x] First installment payment — bank transfer with optional transaction ID and receipt photo
 - [x] Admin: Receipt review queue (confirm / reject with reason)
 - [x] Order confirmation flow (MVP: confirmed on "Payment done"; admin verifies the payment afterwards)
 - [x] Scheduled job: cancel unpaid pending orders after 48 hours
@@ -146,18 +146,18 @@
 **Duration:** Week 7–8
 
 #### Tasks
-- [ ] Set due dates for installments 2..n (monthly from confirmation date)
-- [ ] Bank transfer monthly payment + receipt upload
-- [ ] Payment reminder + escalation job (daily, idempotent via `late_stage`):
-  - [ ] Day −3 → reminder (email + SMS)
-  - [ ] Day 0 → due-date reminder (email + SMS)
-  - [ ] Day +3 → warning (email + SMS); installment → `late`
-  - [ ] Day +7 → Rs. 500 late fee; guarantor contacted; admin alerted
-  - [ ] Day +15 → additional Rs. 1,000; legal-notice flag
-  - [ ] Day +30 → installment `defaulted`; customer added to blacklist
-- [ ] Installment status updates (pending/paid/late/defaulted)
-- [ ] Customer: Payment history page
-- [ ] Admin: Payment tracking dashboard
+- [x] Set due dates for installments 2..n (monthly from confirmation date)
+- [x] Bank transfer monthly payment + receipt upload (admin confirms; final one completes the order)
+- [x] Payment reminder + escalation job (daily, idempotent via `late_stage`):
+  - [x] Day −3 → reminder (email + SMS)
+  - [x] Day 0 → due-date reminder (email + SMS)
+  - [x] Day +3 → warning (email + SMS); installment → `late`
+  - [x] Day +7 → Rs. 500 late fee; guarantor contacted; admin alerted
+  - [x] Day +15 → additional Rs. 1,000; legal-notice flag
+  - [x] Day +30 → installment `defaulted`; customer added to blacklist
+- [x] Installment status updates (pending/paid/late/defaulted)
+- [x] Customer: Payment history page
+- [x] Admin: Payment tracking dashboard
 - [ ] Blacklist management (admin; `blacklist` table only)
 
 #### Deliverables

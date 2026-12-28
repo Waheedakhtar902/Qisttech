@@ -1,6 +1,7 @@
 import { Router, type Router as ExpressRouter } from "express";
 import type { AdminSummary, ApiSuccess } from "@qisttech/shared";
 import { getPrisma } from "../../lib/prisma.js";
+import { overdueWhere } from "../orders/admin-installments.routes.js";
 import { orderInclude, toAdminListItem } from "../orders/order.service.js";
 import { visibleInCatalog } from "../products/product.service.js";
 
@@ -14,6 +15,7 @@ summaryRouter.get("/", async (_req, res) => {
     verificationsPending,
     productsPending,
     paymentsToReview,
+    installmentsOverdue,
     ordersNew,
     ordersReadyForPickup,
     ordersInTransit,
@@ -27,6 +29,7 @@ summaryRouter.get("/", async (_req, res) => {
     prisma.user.count({ where: { role: customerRoles, verificationStatus: "pending", verificationSubmittedAt: { not: null } } }),
     prisma.product.count({ where: { approvalStatus: "pending", deletedAt: null } }),
     prisma.order.count({ where: { payments: { some: { status: "pending" } } } }),
+    prisma.installment.count({ where: overdueWhere(new Date()) }),
     prisma.order.count({ where: { status: { in: ["confirmed", "preparing"] } } }),
     prisma.order.count({ where: { status: "ready_for_pickup" } }),
     prisma.order.count({ where: { status: "in_transit" } }),
@@ -44,6 +47,7 @@ summaryRouter.get("/", async (_req, res) => {
       verificationsPending,
       productsPending,
       paymentsToReview,
+      installmentsOverdue,
       ordersNew,
       ordersReadyForPickup,
       ordersInTransit,

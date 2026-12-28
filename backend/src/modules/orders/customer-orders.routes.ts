@@ -5,6 +5,8 @@ import {
   calculateOrderPricing,
   checkoutSchema,
   formatRupees,
+  isInstallmentInReview,
+  nextInstallmentToPay,
   orderReference,
   paymentDoneSchema,
   type ApiSuccess,
@@ -12,8 +14,11 @@ import {
 } from "@qisttech/shared";
 import { HttpError } from "../../lib/http-error.js";
 import { notify } from "../../lib/notify.js";
+import { pakistanDate } from "../../lib/pakistan-time.js";
 import { getPrisma } from "../../lib/prisma.js";
+import { getStorage } from "../../lib/storage.js";
 import { authOf } from "../../middleware/auth.js";
+import { receiveImage } from "../../middleware/upload.js";
 import { body } from "../../middleware/validate.js";
 import { visibleInCatalog } from "../products/product.service.js";
 import { addMonths, orderInclude, toCustomerOrder, trackingRow } from "./order.service.js";
@@ -30,6 +35,12 @@ async function ownOrder(req: Request) {
   });
   if (!order) throw new HttpError(404, "not_found", "Order not found");
   return order;
+}
+
+/** Saves a bank receipt privately and returns its storage key. */
+async function storeReceipt(orderId: string, file: Express.Multer.File): Promise<string> {
+  const { key } = await getStorage().upload(file.buffer, { folder: `receipts/${orderId}`, mimeType: file.mimetype });
+  return key;
 }
 
 /** A chosen option must be one the product offers; required when it offers any. */
@@ -74,7 +85,7 @@ customerOrdersRouter.post("/orders", async (req, res) => {
     select: { id: true },
   });
   if (active) {
-    throw new HttpError(409, "active_order", "You already have an order in progress. You can order again once it's delivered.", {
+    throw new HttpError(409, "active_order", "You already have an order in progress. You can order again once it's fully paid.", {
       orderId: active.id,
     });
   }
@@ -114,7 +125,7 @@ customerOrdersRouter.post("/orders", async (req, res) => {
         create: pricing.installments.map((amount, i) => ({
           installmentNumber: i + 1,
           amount,
-          dueDate: addMonths(now, i),
+          dueDate: addMonths(pakistanDate(now), i),
         })),
       },
     },
@@ -128,33 +139,43 @@ customerOrdersRouter.post("/orders", async (req, res) => {
 // POST /v1/customer/orders/:id/pay — "I've paid the first installment".
 // MVP rule: this confirms the order straight away; the payment waits for an admin to check it.
 customerOrdersRouter.post("/orders/:id/pay", async (req, res) => {
-  const { reference } = body(req, paymentDoneSchema);
   const order = await ownOrder(req);
   if (order.status !== "pending") throw new HttpError(409, "not_pending", "This order isn't waiting for payment");
   if (order.expiresAt < new Date()) throw new HttpError(409, "expired", "The 48-hour payment window has passed. Please place a new order.");
+
+  // The receipt photo is optional here; the web app sends multipart only when there is one.
+  const file = req.is("multipart/form-data") ? await receiveImage(req, res) : null;
+  const { reference } = body(req, paymentDoneSchema);
+  const receiptKey = file ? await storeReceipt(order.id, file) : null;
 
   const first = order.installments.find((i) => i.installmentNumber === 1)!;
   const prisma = getPrisma();
   const now = new Date();
 
-  await prisma.$transaction([
-    prisma.payment.create({
+  await prisma.$transaction(async (tx) => {
+    // Guarded: the order may have been paid, cancelled or expired while the receipt was uploading.
+    const { count } = await tx.order.updateMany({
+      where: { id: order.id, status: "pending" },
+      data: { status: "confirmed", firstInstallmentPaid: true },
+    });
+    if (count === 0) throw new HttpError(409, "not_pending", "This order isn't waiting for payment");
+    await tx.payment.create({
       data: {
         orderId: order.id,
         installmentId: first.id,
         amount: first.amount,
         method: "bank_transfer",
         status: "pending", // admin confirms it in the portal
+        bankReceiptUrl: receiptKey,
         bankReferenceNumber: reference ?? null,
       },
-    }),
-    prisma.installment.update({ where: { id: first.id }, data: { status: "paid", paidAt: now } }),
+    });
+    await tx.installment.update({ where: { id: first.id }, data: { status: "paid", paidAt: now } });
     // Installments 2..n fall due monthly from today, the confirmation day.
-    ...order.installments
-      .filter((i) => i.installmentNumber > 1)
-      .map((i) => prisma.installment.update({ where: { id: i.id }, data: { dueDate: addMonths(now, i.installmentNumber - 1) } })),
-    prisma.order.update({ where: { id: order.id }, data: { status: "confirmed", firstInstallmentPaid: true } }),
-  ]);
+    for (const i of order.installments.filter((x) => x.installmentNumber > 1)) {
+      await tx.installment.update({ where: { id: i.id }, data: { dueDate: addMonths(pakistanDate(now), i.installmentNumber - 1) } });
+    }
+  });
   await trackingRow(order.id, "confirmed", "system", null, "First installment marked as paid");
 
   const ref = orderReference(order.id);
@@ -175,6 +196,55 @@ customerOrdersRouter.post("/orders/:id/pay", async (req, res) => {
 
   const loaded = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: orderInclude });
   res.json(ok<CustomerOrder>(toCustomerOrder(loaded)));
+});
+
+// POST /v1/customer/orders/:id/installments/:number/pay — monthly payment: multipart, receipt photo in `file`.
+// The installment is marked paid only when an admin confirms the receipt.
+customerOrdersRouter.post("/orders/:id/installments/:number/pay", async (req, res) => {
+  const order = await ownOrder(req);
+  const number = Number(req.params.number);
+  const target = order.installments.find((i) => i.installmentNumber === number);
+  if (!target) throw new HttpError(404, "not_found", "Installment not found");
+
+  const assertPayable = (current: typeof order) => {
+    const view = toCustomerOrder(current);
+    if (view.installments.find((i) => i.number === number)?.status === "paid") {
+      throw new HttpError(409, "already_paid", "This installment is already paid");
+    }
+    if (isInstallmentInReview(view, number)) {
+      throw new HttpError(409, "in_review", "We're already checking your payment for this installment");
+    }
+    const next = nextInstallmentToPay(view);
+    if (!next) throw new HttpError(409, "not_payable", "This order isn't taking installment payments");
+    if (next.number !== number) throw new HttpError(409, "pay_in_order", `Please pay installment ${next.number} first`);
+  };
+  assertPayable(order);
+
+  const file = await receiveImage(req, res);
+  const { reference } = body(req, paymentDoneSchema);
+  const receiptKey = await storeReceipt(order.id, file);
+
+  const prisma = getPrisma();
+  const loaded = await prisma.$transaction(async (tx) => {
+    // Lock the order so two submissions at once can't both create a payment, then check again.
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id} FOR UPDATE`;
+    const current = await tx.order.findUniqueOrThrow({ where: { id: order.id }, include: orderInclude });
+    assertPayable(current);
+    const installment = current.installments.find((i) => i.installmentNumber === number)!;
+    await tx.payment.create({
+      data: {
+        orderId: order.id,
+        installmentId: installment.id,
+        amount: installment.amount + installment.lateFee,
+        method: "bank_transfer",
+        status: "pending",
+        bankReceiptUrl: receiptKey,
+        bankReferenceNumber: reference ?? null,
+      },
+    });
+    return tx.order.findUniqueOrThrow({ where: { id: order.id }, include: orderInclude });
+  });
+  res.status(201).json(ok<CustomerOrder>(toCustomerOrder(loaded)));
 });
 
 // POST /v1/customer/orders/:id/cancel — only before paying

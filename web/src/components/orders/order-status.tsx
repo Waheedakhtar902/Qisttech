@@ -31,7 +31,8 @@ export function OrderTimeline({ status, tracking }: { status: OrderStatus; track
       </p>
     );
   }
-  const reached = ORDER_FLOW.indexOf(status as (typeof ORDER_FLOW)[number]);
+  // Completed = delivered and fully paid, so every delivery step is done.
+  const reached = ORDER_FLOW.indexOf(status === "completed" ? "delivered" : (status as (typeof ORDER_FLOW)[number]));
   return (
     <ol className="flex flex-col">
       {ORDER_FLOW.map((step, i) => {

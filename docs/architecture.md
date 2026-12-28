@@ -191,8 +191,8 @@ There is no rider role. Riders have no login; the admin records pickup and deliv
 | Job | Frequency | Action |
 |---|---|---|
 | Expire pending orders | Hourly | `pending` orders older than 48h with no confirmed payment → `cancelled` |
-| Payment reminders | Daily | Day −3 and day 0 reminders (email + SMS) |
-| Late processing | Daily | Day +3 warning + `late`; day +7 Rs. 500 fee + guarantor + admin alert; day +15 +Rs. 1,000 + legal-notice flag; day +30 `defaulted` + blacklist |
+| Payment reminders | Hourly, 9am–8pm Pakistan time (each step once) | Day −3 and day 0 reminders (email + SMS) |
+| Late processing | Same job as reminders | Day +3 warning + `late`; day +7 Rs. 500 fee + guarantor + admin alert; day +15 +Rs. 1,000 + legal-notice flag; day +30 `defaulted` + blacklist |
 
 ---
 

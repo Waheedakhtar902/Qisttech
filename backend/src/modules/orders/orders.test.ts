@@ -1,6 +1,7 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { PNG, createStaff, loginAs, signUpStudent, useTestApp, type TestCtx } from "../../test/setup.js";
+import { pakistanDate } from "../../lib/pakistan-time.js";
 import { signAccessToken } from "../../lib/tokens.js";
 import { expirePendingOrders } from "./order.service.js";
 
@@ -141,7 +142,7 @@ describe("payment done → confirmed", () => {
     expect(paid.installments[0]).toMatchObject({ status: "paid" });
     expect(paid.payments[0]).toMatchObject({ status: "pending", reference: "TRX-12345", amount: 14516, installmentNumber: 1 });
     expect(paid.tracking.map((t: { status: string }) => t.status)).toEqual(["pending", "confirmed"]);
-    const today = new Date();
+    const today = pakistanDate(new Date());
     const second = new Date(paid.installments[1].dueDate);
     expect((second.getUTCFullYear() - today.getUTCFullYear()) * 12 + second.getUTCMonth() - today.getUTCMonth()).toBe(1);
 
@@ -254,6 +255,106 @@ describe("admin and partner", () => {
     expect((await request(ctx.app).get("/v1/partner/orders").set(partner)).body.data).toHaveLength(0);
     const other = await staff(ctx, "partner", "other@test.pk");
     expect((await request(ctx.app).get("/v1/partner/orders").set(other)).body.data).toHaveLength(0);
+  });
+});
+
+type Order = { status: string; installments: { number: number; status: string; paidAt: string | null }[]; payments: { id: string; status: string; hasReceipt: boolean; installmentNumber: number; amount: number }[] };
+
+const payMonth = (auth: Headers, orderId: string, number: number) =>
+  request(ctx.app).post(`/v1/customer/orders/${orderId}/installments/${number}/pay`).set(auth).field("reference", `TRX-M${number}`).attach("file", PNG, "receipt.png");
+
+describe("monthly payments", () => {
+  it("customer uploads a receipt, admin opens it and confirms → installment paid", async () => {
+    const { auth, admin, partner, order } = await confirmedOrder(ctx);
+    const res = await payMonth(auth, order.id, 2);
+    expect(res.status).toBe(201);
+    const sent = res.body.data as Order;
+    expect(sent.installments[1]!.status).toBe("pending"); // not paid until an admin confirms it
+    const payment = sent.payments.at(-1)!;
+    expect(payment).toMatchObject({ installmentNumber: 2, status: "pending", amount: 14516, reference: "TRX-M2", hasReceipt: true });
+    expect(JSON.stringify(sent)).not.toContain("mem:"); // storage keys never leave the API
+    expect([...ctx.storage.files.keys()]).toEqual([`mem:receipts/${order.id}/1`]);
+
+    const link = `/v1/admin/payments/${payment.id}/receipt`;
+    expect((await request(ctx.app).get(link).set(admin)).body.data.url).toContain("signed=1");
+    expect((await request(ctx.app).get(link).set(auth)).status).toBe(403);
+    expect((await request(ctx.app).get(link).set(partner)).status).toBe(403);
+    expect((await request(ctx.app).get(`/v1/admin/payments/${sent.payments[0]!.id}/receipt`).set(admin)).status).toBe(404);
+
+    const done = (await request(ctx.app).put(`/v1/admin/payments/${payment.id}/confirm`).set(admin)).body.data as Order;
+    expect(done.installments[1]!.status).toBe("paid");
+    expect(done.installments[1]!.paidAt).toBeTruthy();
+    expect(done.status).toBe("confirmed");
+    expect(ctx.messenger.emails.at(-1)?.text).toContain("installment 2 of 6");
+    expect((await payMonth(auth, order.id, 2)).body.error.code).toBe("already_paid");
+  });
+
+  it("needs a real image, the right order, and one submission at a time", async () => {
+    const { auth, order } = await confirmedOrder(ctx);
+    const url = `/v1/customer/orders/${order.id}/installments/2/pay`;
+    expect((await request(ctx.app).post(url).set(auth).send({ reference: "x" })).body.error.code).toBe("invalid_upload");
+    expect((await request(ctx.app).post(url).set(auth).attach("file", Buffer.from("not an image"), "a.png")).body.error.code).toBe("invalid_upload");
+    expect((await payMonth(auth, order.id, 3)).body.error.code).toBe("pay_in_order");
+    expect((await payMonth(auth, order.id, 1)).body.error.code).toBe("already_paid");
+    expect((await payMonth(auth, order.id, 9)).status).toBe(404);
+
+    const both = await Promise.all([payMonth(auth, order.id, 2), payMonth(auth, order.id, 2)]);
+    expect(both.map((r) => r.status).toSorted()).toEqual([201, 409]);
+    expect((await payMonth(auth, order.id, 2)).body.error.code).toBe("in_review");
+    expect((await payMonth(auth, order.id, 3)).status).toBe(201); // paying ahead is fine
+  });
+
+  it("only the order's owner can pay, and only once the order is confirmed", async () => {
+    const { product, order } = await confirmedOrder(ctx);
+    const b = await verifiedStudent(ctx, { email: "b@x.pk", phone: "03119998888", universityEmail: "b@pu.edu.pk" });
+    expect((await payMonth(b.auth, order.id, 2)).status).toBe(404);
+    const pending = (await request(ctx.app).post("/v1/customer/orders").set(b.auth).send(checkout(product.id))).body.data;
+    expect((await payMonth(b.auth, pending.id, 2)).body.error.code).toBe("not_payable");
+    expect(ctx.storage.files.size).toBe(0);
+  });
+
+  it("a rejected receipt keeps the order, a late installment stays late, and can be sent again with its fee", async () => {
+    const { auth, admin, order } = await confirmedOrder(ctx);
+    await ctx.prisma.installment.updateMany({ where: { orderId: order.id, installmentNumber: 2 }, data: { status: "late", lateFee: 500 } });
+    const payment = ((await payMonth(auth, order.id, 2)).body.data as Order).payments.at(-1)!;
+    expect(payment.amount).toBe(15016);
+    const after = (await request(ctx.app).put(`/v1/admin/payments/${payment.id}/reject`).set(admin).send({ reason: "Receipt is unreadable." })).body.data as Order;
+    expect(after.status).toBe("confirmed");
+    expect(after.installments[1]!.status).toBe("late");
+    expect(ctx.messenger.sms.at(-1)?.body).toContain("Receipt is unreadable.");
+    expect((await payMonth(auth, order.id, 2)).status).toBe(201);
+  });
+
+  it("completes the order when delivered and every payment is confirmed", async () => {
+    const { auth, admin, order } = await confirmedOrder(ctx);
+    for (let n = 2; n <= 6; n++) expect((await payMonth(auth, order.id, n)).status).toBe(201);
+    await ctx.prisma.order.update({ where: { id: order.id }, data: { status: "in_transit" } });
+    const payments = await ctx.prisma.payment.findMany({ where: { orderId: order.id }, orderBy: { createdAt: "asc" } });
+    // All but the first payment confirmed, then delivered: installment 1 is "paid" but still unchecked.
+    for (const p of payments.slice(1)) await request(ctx.app).put(`/v1/admin/payments/${p.id}/confirm`).set(admin);
+    const delivered = (await request(ctx.app).put(`/v1/admin/orders/${order.id}/status`).set(admin).send({ status: "delivered" })).body.data as Order;
+    expect(delivered.status).toBe("delivered");
+    const done = (await request(ctx.app).put(`/v1/admin/payments/${payments[0]!.id}/confirm`).set(admin)).body.data;
+    expect(done.status).toBe("completed");
+    expect(done.tracking.at(-1)).toMatchObject({ status: "completed", by: "system" });
+  });
+
+  it("completes on delivery when everything was paid early", async () => {
+    const { admin, order } = await confirmedOrder(ctx);
+    await ctx.prisma.installment.updateMany({ where: { orderId: order.id }, data: { status: "paid" } });
+    await ctx.prisma.payment.updateMany({ where: { orderId: order.id }, data: { status: "confirmed" } });
+    await ctx.prisma.order.update({ where: { id: order.id }, data: { status: "in_transit" } });
+    const done = (await request(ctx.app).put(`/v1/admin/orders/${order.id}/status`).set(admin).send({ status: "delivered" })).body.data;
+    expect(done.status).toBe("completed");
+  });
+
+  it("the first payment can include a receipt too", async () => {
+    const { product } = await liveProduct(ctx);
+    const { auth } = await verifiedStudent(ctx);
+    const order = (await request(ctx.app).post("/v1/customer/orders").set(auth).send(checkout(product.id))).body.data;
+    const paid = (await request(ctx.app).post(`/v1/customer/orders/${order.id}/pay`).set(auth).field("reference", "TRX-1").attach("file", PNG, "r.png")).body.data;
+    expect(paid).toMatchObject({ status: "confirmed" });
+    expect(paid.payments[0]).toMatchObject({ hasReceipt: true, reference: "TRX-1" });
   });
 });
 

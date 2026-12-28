@@ -1,13 +1,16 @@
 "use client";
 
-import { ArrowLeft, Building2, CheckCircle2, Clock, Copy, PartyPopper } from "lucide-react";
+import { ArrowLeft, Building2, CheckCircle2, Clock, PartyPopper } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { CONDITION_LABELS, formatRupees, type CustomerOrder } from "@qisttech/shared";
+import { CONDITION_LABELS, formatRupees, isInstallmentInReview, nextInstallmentToPay, type CustomerOrder } from "@qisttech/shared";
+import { BankDetails } from "@/components/orders/bank-details";
 import { OrderStatusBadge, OrderTimeline } from "@/components/orders/order-status";
+import { PayInstallmentDialog } from "@/components/orders/pay-installment-dialog";
+import { ReceiptPicker } from "@/components/orders/receipt-picker";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,7 +21,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, errorMessage, unwrap } from "@/lib/api";
 import { useAuth } from "@/lib/auth-store";
-import { site } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
 const dateFmt = (iso: string) => new Date(iso).toLocaleDateString("en-PK", { day: "numeric", month: "short", year: "numeric" });
@@ -53,8 +55,10 @@ export function OrderView() {
   if (!order) return <Skeleton className="h-96 rounded-2xl" />;
 
   const first = order.installments[0]!;
-  const nextDue = order.installments.find((i) => i.status !== "paid");
-  const paymentInReview = order.payments.some((p) => p.status === "pending");
+  const nextDue = nextInstallmentToPay(order);
+  // Why the last receipt for the next installment was turned down, if it was.
+  const lastTry = nextDue && order.payments.findLast((p) => p.installmentNumber === nextDue.number);
+  const rejection = lastTry?.status === "rejected" ? lastTry.rejectionReason : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -94,18 +98,27 @@ export function OrderView() {
           onCancelled={setOrder}
         />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
           <div className="flex flex-col gap-6">
             <Card>
               <CardHeader>
                 <CardTitle>Payment schedule</CardTitle>
                 <CardDescription>
-                  {nextDue && order.status !== "cancelled"
-                    ? `Next payment ${formatRupees(nextDue.amount)} due ${dateFmt(nextDue.dueDate)}, by bank transfer.`
-                    : "All installments."}
+                  {nextDue
+                    ? `Next payment ${formatRupees(nextDue.amount + nextDue.lateFee)} due ${dateFmt(nextDue.dueDate)}, by bank transfer.`
+                    : order.status === "completed"
+                      ? "Every installment is paid. Thank you!"
+                      : "All installments."}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="overflow-x-auto">
+              <CardContent className="flex flex-col gap-4">
+                {nextDue && rejection && (
+                  <Alert variant="destructive">
+                    <AlertTitle>We couldn&apos;t confirm installment {nextDue.number}</AlertTitle>
+                    <AlertDescription>{rejection} Please upload a new receipt.</AlertDescription>
+                  </Alert>
+                )}
+                {nextDue && <PayInstallmentDialog key={nextDue.id} order={order} installment={nextDue} onSent={setOrder} />}
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -125,10 +138,14 @@ export function OrderView() {
                           {i.status === "paid" ? (
                             <span className="inline-flex items-center gap-1 text-success">
                               <CheckCircle2 className="size-4" aria-hidden /> Paid
-                              {i.number === 1 && paymentInReview && <span className="text-xs text-muted-foreground">(being checked)</span>}
+                              {isInstallmentInReview(order, i.number) && <span className="text-xs text-muted-foreground">(being checked)</span>}
+                            </span>
+                          ) : isInstallmentInReview(order, i.number) ? (
+                            <span className="inline-flex items-center gap-1 text-warning">
+                              <Clock className="size-4" aria-hidden /> Being checked
                             </span>
                           ) : (
-                            <span className="text-muted-foreground capitalize">{i.status}</span>
+                            <span className={cn("capitalize", i.status === "pending" ? "text-muted-foreground" : "text-warning")}>{i.status}</span>
                           )}
                         </TableCell>
                       </TableRow>
@@ -215,6 +232,7 @@ function Row({ label, value, strong }: { label: string; value: string; strong?: 
 
 function PaymentPanel({ order, onPaid, onCancelled }: { order: CustomerOrder; onPaid: (o: CustomerOrder) => void; onCancelled: (o: CustomerOrder) => void }) {
   const [reference, setReference] = useState("");
+  const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState<"pay" | "cancel" | null>(null);
   const amount = order.installments[0]!.amount;
   const payBy = new Date(order.expiresAt).toLocaleString("en-PK", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
@@ -222,7 +240,13 @@ function PaymentPanel({ order, onPaid, onCancelled }: { order: CustomerOrder; on
   async function paymentDone() {
     setBusy("pay");
     try {
-      onPaid(await unwrap<CustomerOrder>(api.post(`/customer/orders/${order.id}/pay`, { reference })));
+      let data: FormData | { reference: string } = { reference };
+      if (file) {
+        data = new FormData();
+        data.append("reference", reference);
+        data.append("file", file);
+      }
+      onPaid(await unwrap<CustomerOrder>(api.post(`/customer/orders/${order.id}/pay`, data)));
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -242,16 +266,8 @@ function PaymentPanel({ order, onPaid, onCancelled }: { order: CustomerOrder; on
     }
   }
 
-  const bankRows = [
-    ["Account title", site.bank.accountTitle],
-    ["Bank", site.bank.bankName],
-    ["Account number", site.bank.accountNumber],
-    ["IBAN", site.bank.iban],
-    ["Reference", order.reference],
-  ] as const;
-
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
       <Card className="border-primary/30">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -267,31 +283,9 @@ function PaymentPanel({ order, onPaid, onCancelled }: { order: CustomerOrder; on
             <p className="text-3xl font-bold text-primary tabular-nums">{formatRupees(amount)}</p>
           </div>
 
-          <div>
-            <p className="mb-2 text-sm font-semibold">Transfer to</p>
-            <dl className="divide-y rounded-lg border text-sm">
-              {bankRows.map(([label, value]) => (
-                <div key={label} className="flex items-center justify-between gap-4 px-4 py-2.5">
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="flex items-center gap-2 font-medium">
-                    {value}
-                    <button
-                      type="button"
-                      aria-label={`Copy ${label}`}
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(value);
-                        toast.success(`${label} copied`);
-                      }}
-                      className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                    >
-                      <Copy className="size-3.5" />
-                    </button>
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            <p className="mt-2 text-xs text-muted-foreground">Put the order reference in the transfer description so we can match it.</p>
-          </div>
+          <BankDetails reference={order.reference} />
+
+          <ReceiptPicker file={file} onChange={setFile} optional disabled={busy !== null} />
 
           <Field>
             <FieldLabel htmlFor="ref">Transaction ID (optional)</FieldLabel>

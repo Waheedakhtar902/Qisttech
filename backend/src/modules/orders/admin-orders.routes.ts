@@ -2,20 +2,23 @@ import { Router, type Router as ExpressRouter } from "express";
 import {
   ORDER_STATUS_LABELS,
   adminOrderQuerySchema,
+  formatRupees,
   orderReference,
   orderStatusUpdateSchema,
   rejectPaymentSchema,
   type AdminOrder,
   type AdminOrderListItem,
   type ApiSuccess,
+  type PaymentReceipt,
 } from "@qisttech/shared";
 import type { OrderStatus } from "../../generated/prisma/client.js";
 import { HttpError } from "../../lib/http-error.js";
 import { notify } from "../../lib/notify.js";
 import { getPrisma } from "../../lib/prisma.js";
+import { getStorage } from "../../lib/storage.js";
 import { authOf } from "../../middleware/auth.js";
 import { body } from "../../middleware/validate.js";
-import { orderInclude, toAdminListItem, toAdminOrder, trackingRow } from "./order.service.js";
+import { completeIfFullyPaid, orderInclude, toAdminListItem, toAdminOrder, trackingRow } from "./order.service.js";
 
 /** /v1/admin/orders and /v1/admin/payments — mounted behind requireAuth + requireRole("admin"). */
 export const adminOrdersRouter: ExpressRouter = Router();
@@ -82,32 +85,52 @@ adminOrdersRouter.put("/:id/status", async (req, res) => {
           : `Your order for ${order.product.name} is now: ${ORDER_STATUS_LABELS[status]}.`,
     channels: status === "in_transit" || status === "delivered" || status === "cancelled" ? ["email", "sms", "in_app"] : ["in_app"],
   });
+  if (status === "delivered") await completeIfFullyPaid(order.id);
   res.json(ok<AdminOrder>(toAdminOrder(await load(order.id))));
 });
 
 async function loadPayment(id: string) {
   const payment = await getPrisma().payment.findUnique({ where: { id } });
   if (!payment) throw new HttpError(404, "not_found", "Payment not found");
-  if (payment.status !== "pending") throw new HttpError(409, "already_reviewed", "This payment has already been reviewed");
+  if (payment.status !== "pending") throw alreadyReviewed();
   return payment;
 }
 
-// PUT /v1/admin/payments/:id/confirm (FR-69)
+const alreadyReviewed = () => new HttpError(409, "already_reviewed", "This payment has already been reviewed");
+
+// GET /v1/admin/payments/:id/receipt — short-lived signed link to the private receipt photo
+adminPaymentsRouter.get("/:id/receipt", async (req, res) => {
+  const payment = await getPrisma().payment.findUnique({ where: { id: req.params.id }, select: { bankReceiptUrl: true } });
+  if (!payment?.bankReceiptUrl) throw new HttpError(404, "not_found", "No receipt was uploaded for this payment");
+  res.json(ok<PaymentReceipt>({ url: await getStorage().signedUrl(payment.bankReceiptUrl) }));
+});
+
+// PUT /v1/admin/payments/:id/confirm (FR-69) — the installment becomes paid; the last one completes the order
 adminPaymentsRouter.put("/:id/confirm", async (req, res) => {
   const payment = await loadPayment(req.params.id);
-  await getPrisma().payment.update({
-    where: { id: payment.id },
-    data: { status: "confirmed", reviewedBy: authOf(req).userId, reviewedAt: new Date() },
+  await getPrisma().$transaction(async (tx) => {
+    const { count } = await tx.payment.updateMany({
+      where: { id: payment.id, status: "pending" },
+      data: { status: "confirmed", reviewedBy: authOf(req).userId, reviewedAt: new Date() },
+    });
+    if (count === 0) throw alreadyReviewed();
+    // Installment 1 is already paid ("Payment done"). Others count as paid from when the customer sent the receipt.
+    await tx.installment.updateMany({
+      where: { id: payment.installmentId, status: { not: "paid" } },
+      data: { status: "paid", paidAt: payment.createdAt },
+    });
   });
   const order = await load(payment.orderId);
+  const number = order.installments.find((i) => i.id === payment.installmentId)!.installmentNumber;
   await notify({
     userId: order.customerId,
     type: "payment_received",
     title: "Payment received",
-    message: `We've confirmed your payment for order ${orderReference(order.id)}. Thank you!`,
+    message: `We've confirmed your payment of ${formatRupees(payment.amount)} (installment ${number} of ${order.installmentPlan}) for order ${orderReference(order.id)}. Thank you!`,
     channels: ["email", "in_app"],
   });
-  res.json(ok<AdminOrder>(toAdminOrder(order)));
+  await completeIfFullyPaid(order.id);
+  res.json(ok<AdminOrder>(toAdminOrder(await load(order.id))));
 });
 
 // PUT /v1/admin/payments/:id/reject — no money arrived: the installment is unpaid again.
@@ -119,21 +142,20 @@ adminPaymentsRouter.put("/:id/reject", async (req, res) => {
   const installment = await prisma.installment.findUniqueOrThrow({ where: { id: payment.installmentId } });
   const isFirst = installment.installmentNumber === 1;
 
-  await prisma.$transaction([
-    prisma.payment.update({
-      where: { id: payment.id },
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.payment.updateMany({
+      where: { id: payment.id, status: "pending" },
       data: { status: "rejected", rejectionReason: reason, reviewedBy: authOf(req).userId, reviewedAt: new Date() },
-    }),
-    prisma.installment.update({ where: { id: installment.id }, data: { status: "pending", paidAt: null } }),
-    ...(isFirst
-      ? [
-          prisma.order.update({
-            where: { id: payment.orderId },
-            data: { status: "cancelled", firstInstallmentPaid: false, cancelledReason: `Payment not received: ${reason}` },
-          }),
-        ]
-      : []),
-  ]);
+    });
+    if (count === 0) throw alreadyReviewed();
+    // Later installments were never marked paid, so they simply stay as they are (pending or late).
+    if (!isFirst) return;
+    await tx.installment.update({ where: { id: installment.id }, data: { status: "pending", paidAt: null } });
+    await tx.order.update({
+      where: { id: payment.orderId },
+      data: { status: "cancelled", firstInstallmentPaid: false, cancelledReason: `Payment not received: ${reason}` },
+    });
+  });
   if (isFirst) await trackingRow(payment.orderId, "cancelled", "admin", authOf(req).userId, `Payment not received: ${reason}`);
 
   const order = await load(payment.orderId);
@@ -143,7 +165,7 @@ adminPaymentsRouter.put("/:id/reject", async (req, res) => {
     title: `We couldn't confirm your payment (${orderReference(order.id)})`,
     message: isFirst
       ? `We couldn't find your first installment: ${reason} Your order has been cancelled. Contact us if you did pay.`
-      : `We couldn't confirm your payment: ${reason} Please pay again or contact us.`,
+      : `We couldn't confirm your payment for installment ${installment.installmentNumber}: ${reason} Please upload a new receipt from your order page, or contact us.`,
     channels: ["email", "sms", "in_app"],
   });
   res.json(ok<AdminOrder>(toAdminOrder(order)));
